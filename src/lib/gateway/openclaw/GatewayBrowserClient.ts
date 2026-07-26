@@ -25,6 +25,9 @@ const GATEWAY_CLIENT_NAMES = {
   CONTROL_UI: "openclaw-control-ui",
 } as const;
 
+const GATEWAY_PROTOCOL_VERSION = 4;
+const GATEWAY_CAPABILITIES = ["tool-events"];
+
 const GATEWAY_CLIENT_MODES = {
   WEBCHAT: "webchat",
 } as const;
@@ -563,8 +566,8 @@ export class GatewayBrowserClient {
       };
     }
     const params = {
-      minProtocol: 3,
-      maxProtocol: 3,
+      minProtocol: GATEWAY_PROTOCOL_VERSION,
+      maxProtocol: GATEWAY_PROTOCOL_VERSION,
       client: {
         id: this.opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
         version: this.opts.clientVersion ?? "dev",
@@ -575,7 +578,7 @@ export class GatewayBrowserClient {
       role,
       scopes,
       device,
-      caps: [],
+      caps: GATEWAY_CAPABILITIES,
       auth,
       userAgent: navigator.userAgent,
       locale: navigator.language,

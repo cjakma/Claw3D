@@ -33,6 +33,8 @@ const INITIAL_CONNECT_DELAY_MS = 750;
 const GATEWAY_ROLE = "operator";
 const GATEWAY_SCOPES = ["operator.admin", "operator.approvals", "operator.pairing"];
 const GATEWAY_CLIENT_ID = "openclaw-control-ui";
+const GATEWAY_PROTOCOL_VERSION = 4;
+const GATEWAY_CAPABILITIES = ["tool-events"];
 
 const asRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -62,6 +64,11 @@ const base64UrlEncode = (bytes: Uint8Array): string => {
 const fingerprintPublicKey = (publicKey: Uint8Array): string =>
   createHash("sha256").update(publicKey).digest("hex");
 
+const normalizeDeviceMetadataForAuth = (value: string | null | undefined): string => {
+  const trimmed = String(value ?? "").trim();
+  return trimmed.replace(/[A-Z]/g, (char) => String.fromCharCode(char.charCodeAt(0) + 32));
+};
+
 const buildDeviceAuthPayload = (params: {
   deviceId: string;
   clientId: string;
@@ -71,13 +78,13 @@ const buildDeviceAuthPayload = (params: {
   signedAtMs: number;
   token?: string | null;
   nonce?: string | null;
-  version?: "v1" | "v2";
+  platform?: string | null;
+  deviceFamily?: string | null;
 }): string => {
-  const version = params.version ?? (params.nonce ? "v2" : "v1");
   const scopes = params.scopes.join(",");
   const token = params.token ?? "";
-  const base = [
-    version,
+  return [
+    "v3",
     params.deviceId,
     params.clientId,
     params.clientMode,
@@ -85,11 +92,10 @@ const buildDeviceAuthPayload = (params: {
     scopes,
     String(params.signedAtMs),
     token,
-  ];
-  if (version === "v2") {
-    base.push(params.nonce ?? "");
-  }
-  return base.join("|");
+    params.nonce ?? "",
+    normalizeDeviceMetadataForAuth(params.platform),
+    normalizeDeviceMetadataForAuth(params.deviceFamily),
+  ].join("|");
 };
 
 const createDeviceIdentity = async (): Promise<DeviceIdentity> => {
@@ -117,36 +123,38 @@ const buildConnectParams = async (params: {
     signedAtMs,
     token: params.token || null,
     nonce: params.nonce,
+    platform: process.platform,
+    deviceFamily: null,
   });
   const signature = await signAsync(new TextEncoder().encode(payload), params.deviceIdentity.privateKey);
   return {
-  minProtocol: 3,
-  maxProtocol: 3,
-  client: {
-    id: GATEWAY_CLIENT_ID,
-    version: "dev",
-    platform: process.platform,
-    mode: "webchat",
-  },
-  role: GATEWAY_ROLE,
-  scopes: GATEWAY_SCOPES,
-  caps: [],
-  device: {
-    id: params.deviceIdentity.deviceId,
-    publicKey: params.deviceIdentity.publicKey,
-    signature: base64UrlEncode(signature),
-    signedAt: signedAtMs,
-    ...(params.nonce ? { nonce: params.nonce } : {}),
-  },
-  ...(params.token
-    ? {
-        auth: {
-          token: params.token,
-        },
-      }
-    : {}),
-  userAgent: "node",
-  locale: "en-US",
+    minProtocol: GATEWAY_PROTOCOL_VERSION,
+    maxProtocol: GATEWAY_PROTOCOL_VERSION,
+    client: {
+      id: GATEWAY_CLIENT_ID,
+      version: "dev",
+      platform: process.platform,
+      mode: "webchat",
+    },
+    role: GATEWAY_ROLE,
+    scopes: GATEWAY_SCOPES,
+    caps: GATEWAY_CAPABILITIES,
+    device: {
+      id: params.deviceIdentity.deviceId,
+      publicKey: params.deviceIdentity.publicKey,
+      signature: base64UrlEncode(signature),
+      signedAt: signedAtMs,
+      ...(params.nonce ? { nonce: params.nonce } : {}),
+    },
+    ...(params.token
+      ? {
+          auth: {
+            token: params.token,
+          },
+        }
+      : {}),
+    userAgent: "node",
+    locale: "en-US",
   };
 };
 
