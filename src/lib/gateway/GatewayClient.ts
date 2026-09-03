@@ -98,6 +98,25 @@ export const isSameSessionKey = (a: string, b: string) => {
 
 const CONNECT_FAILED_CLOSE_CODE = 4008;
 const GATEWAY_CONNECT_TIMEOUT_MS = 13_000;
+const CONNECT_TIMEOUT_TICK_MS = 500;
+
+/** Error code for "we gave up waiting", so the retry policy can tell it from a real refusal. */
+export const CONNECT_TIMEOUT_ERROR_CODE = "studio.connect_timeout";
+
+/**
+ * How much of the connect budget one tick spends.
+ *
+ * The budget is meant to measure "the gateway is not answering", but a plain timer measures wall
+ * clock — and a first paint that compiles the 3D office can block the main thread for seconds at
+ * a stretch. Measured on a software-rendered load: two stalls of 6.5s and 4.1s spent the whole
+ * 13s while the handshake was simply never given a slot, and Studio then tore down a connection
+ * the gateway had already accepted. Charging at most two ticks per tick keeps a stall from being
+ * billed in full, so the budget counts time the page was actually running.
+ */
+export const accrueConnectElapsedMs = (
+  sinceLastTickMs: number,
+  tickMs: number = CONNECT_TIMEOUT_TICK_MS
+): number => Math.max(0, Math.min(sinceLastTickMs, tickMs * 2));
 
 const parseConnectFailedCloseReason = (
   reason: string
@@ -362,13 +381,25 @@ export class GatewayClient {
       await Promise.race([
         this.pendingConnect,
         new Promise<never>((_, reject) => {
-          connectTimeoutId = window.setTimeout(() => {
-            reject(
-              new Error(
-                "Timed out connecting to the gateway. Check that it is running, or change the gateway address and try again."
-              )
-            );
-          }, GATEWAY_CONNECT_TIMEOUT_MS);
+          let spentMs = 0;
+          let lastTickAt = Date.now();
+          const tick = () => {
+            const now = Date.now();
+            spentMs += accrueConnectElapsedMs(now - lastTickAt);
+            lastTickAt = now;
+            if (spentMs >= GATEWAY_CONNECT_TIMEOUT_MS) {
+              reject(
+                new GatewayResponseError({
+                  code: CONNECT_TIMEOUT_ERROR_CODE,
+                  message:
+                    "Timed out connecting to the gateway. Check that it is running, or change the gateway address and try again.",
+                })
+              );
+              return;
+            }
+            connectTimeoutId = window.setTimeout(tick, CONNECT_TIMEOUT_TICK_MS);
+          };
+          connectTimeoutId = window.setTimeout(tick, CONNECT_TIMEOUT_TICK_MS);
         }),
       ]);
     } catch (err) {
@@ -563,8 +594,15 @@ const isGatewayProtocolMismatchError = (error: GatewayResponseError) => {
   return /minProtocol|maxProtocol/i.test(message);
 };
 
+const connectTimeoutHint =
+  "If you are testing locally, an older OpenClaw build may be speaking an incompatible protocol. Try upgrading OpenClaw, using the Hermes adapter, or running `npm run demo-gateway`.";
+
 const formatGatewayError = (error: unknown) => {
   if (error instanceof GatewayResponseError) {
+    // Carries a code now so the retry policy can act on it; the reader still gets the hint.
+    if (error.code === CONNECT_TIMEOUT_ERROR_CODE) {
+      return `${error.message} ${connectTimeoutHint}`;
+    }
     if (isGatewayProtocolMismatchError(error)) {
       return `Gateway error (${error.code}): ${error.message}. ${protocolMismatchHint}`;
     }
@@ -587,7 +625,7 @@ const formatGatewayError = (error: unknown) => {
   }
   if (error instanceof Error) {
     if (/timed out connecting to the gateway/i.test(error.message)) {
-      return `${error.message} If you are testing locally, an older OpenClaw build may be speaking an incompatible protocol. Try upgrading OpenClaw, using the Hermes adapter, or running \`npm run demo-gateway\`.`;
+      return `${error.message} ${connectTimeoutHint}`;
     }
     return error.message;
   }
@@ -677,7 +715,14 @@ export const resolveGatewayAutoRetryDelayMs = (params: {
 }): number | null => {
   if (params.status !== "disconnected") return null;
   if (!params.didAutoConnect) return null;
-  if (!params.hasConnectedOnce) return null;
+  // Normally Studio only auto-retries once it knows the gateway answers, so a misconfigured URL
+  // is not hammered forever. A timeout is the one first-connect failure that says nothing about
+  // the gateway — a slow first load can produce it — so it gets retried too, still bounded by
+  // MAX_AUTO_RETRY_ATTEMPTS. Without this a cold load that timed out sat on "Not connected to a
+  // gateway" until someone clicked Connect.
+  if (!params.hasConnectedOnce && params.connectErrorCode !== CONNECT_TIMEOUT_ERROR_CODE) {
+    return null;
+  }
   if (params.wasManualDisconnect) return null;
   if (!params.gatewayUrl.trim()) return null;
   if (params.attempt >= MAX_AUTO_RETRY_ATTEMPTS) return null;

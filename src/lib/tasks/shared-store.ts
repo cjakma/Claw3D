@@ -219,12 +219,17 @@ const appendHistory = (
 
 export const listSharedTasks = (): SharedTaskRecord[] => readStore().tasks;
 
+// This runs on a request body. Any field can arrive as a number, null, or an object, and a
+// bare `.trim()` on one of those takes the whole route down with a 500 instead of storing a task.
+const asTrimmedString = (value: unknown): string =>
+  typeof value === "string" ? value.trim() : "";
+
 export const upsertSharedTask = (
   task: Partial<SharedTaskRecord> & Pick<SharedTaskRecord, "id" | "title">
 ): SharedTaskRecord => {
   const store = readStore();
   const existing = store.tasks.find((entry) => entry.id === task.id) ?? null;
-  const nowIso = task.updatedAt?.trim() || new Date().toISOString();
+  const nowIso = asTrimmedString(task.updatedAt) || new Date().toISOString();
   const rawStatus = task.status ?? existing?.status ?? "todo";
   const rawSource = (task.source as TaskBoardSource | undefined) ?? existing?.source ?? "claw3d_manual";
   const notes = (task.notes ? [...task.notes] : [...(existing?.notes ?? [])])
@@ -232,20 +237,20 @@ export const upsertSharedTask = (
     .map((n) => truncateField(n, MAX_NOTE_LENGTH));
 
   const next: SharedTaskRecord = {
-    id: task.id.trim(),
-    title: truncateField(task.title.trim() || existing?.title || "Untitled task", MAX_TITLE_LENGTH),
-    description: truncateField(task.description?.trim() ?? existing?.description ?? "", MAX_DESCRIPTION_LENGTH),
+    id: asTrimmedString(task.id),
+    title: truncateField(asTrimmedString(task.title) || existing?.title || "Untitled task", MAX_TITLE_LENGTH),
+    description: truncateField(asTrimmedString(task.description) || existing?.description || "", MAX_DESCRIPTION_LENGTH),
     status: isTaskBoardStatus(rawStatus) ? rawStatus : "todo",
     source: isTaskBoardSource(rawSource) ? rawSource : "claw3d_manual",
     sourceEventId: task.sourceEventId ?? existing?.sourceEventId ?? null,
     assignedAgentId: task.assignedAgentId ?? existing?.assignedAgentId ?? null,
-    createdAt: task.createdAt?.trim() || existing?.createdAt || nowIso,
+    createdAt: asTrimmedString(task.createdAt) || existing?.createdAt || nowIso,
     updatedAt: nowIso,
     playbookJobId: task.playbookJobId ?? existing?.playbookJobId ?? null,
     runId: task.runId ?? existing?.runId ?? null,
     channel: task.channel ?? existing?.channel ?? null,
     externalThreadId: task.externalThreadId ?? existing?.externalThreadId ?? null,
-    lastActivityAt: task.lastActivityAt ?? existing?.lastActivityAt ?? nowIso,
+    lastActivityAt: asTrimmedString(task.lastActivityAt) || existing?.lastActivityAt || nowIso,
     notes,
     isArchived: task.isArchived ?? existing?.isArchived ?? false,
     isInferred: false,

@@ -1,22 +1,86 @@
 import type { GatewayClient } from "@/lib/gateway/GatewayClient";
 import { GatewayResponseError } from "@/lib/gateway/errors";
+import { isTaskBoardStatus } from "@/features/office/tasks/types";
 import type { TaskBoardCard, TaskBoardStatus } from "@/features/office/tasks/types";
+
+// A gateway "task" is a RUN, and it has its own vocabulary — nothing to do with kanban columns.
+// Assuming the two matched is what put a `failed` card into a board keyed by five statuses,
+// where the column lookup came back undefined and took the whole page down with
+// "Cannot read properties of undefined (reading 'push')".
+export const GATEWAY_TASK_STATUSES = [
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+] as const;
+
+export type GatewayTaskStatus = (typeof GATEWAY_TASK_STATUSES)[number];
+
+const GATEWAY_STATUS_TO_BOARD: Record<GatewayTaskStatus, TaskBoardStatus> = {
+  queued: "todo",
+  running: "in_progress",
+  completed: "done",
+  // A cancelled run is finished and needs nobody; a failed or timed-out one wants attention.
+  cancelled: "done",
+  failed: "blocked",
+  timed_out: "blocked",
+};
+
+/**
+ * Map whatever the gateway reports onto a board column. Values the board already understands
+ * pass through; anything unrecognised — including statuses a future gateway version invents —
+ * lands in `todo` rather than crashing the board.
+ */
+export const normalizeGatewayTaskStatus = (raw: unknown): TaskBoardStatus => {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (isTaskBoardStatus(value)) return value;
+  return GATEWAY_STATUS_TO_BOARD[value as GatewayTaskStatus] ?? "todo";
+};
+
+/**
+ * The gateway stamps tasks with epoch milliseconds (`TaskSummary.createdAt` is an integer);
+ * the board and the shared store both speak ISO strings and call `.trim()` on them. Passing the
+ * number straight through is what made every task-store write 500 with
+ * "createdAt?.trim is not a function".
+ */
+export const normalizeGatewayTimestamp = (
+  raw: unknown,
+  fallback: string = new Date().toISOString()
+): string => {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    // Tolerate seconds as well as milliseconds: anything below ~1e11 cannot be a recent ms stamp.
+    const ms = raw < 1e11 ? raw * 1000 : raw;
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? fallback : date.toISOString();
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const date = new Date(trimmed);
+    return Number.isNaN(date.getTime()) ? fallback : date.toISOString();
+  }
+  return fallback;
+};
 
 export type GatewayTaskRecord = {
   id: string;
   title: string;
   description?: string | null;
-  status: TaskBoardStatus;
+  // Deliberately wider than TaskBoardStatus: this is the gateway's word, not the board's.
+  status: TaskBoardStatus | GatewayTaskStatus | string;
   source?: TaskBoardCard["source"];
   sourceEventId?: string | null;
   assignedAgentId?: string | null;
-  createdAt: string;
-  updatedAt: string;
+  // Epoch milliseconds from the gateway; ISO from other adapters. Normalize before use.
+  createdAt: string | number;
+  updatedAt: string | number;
   playbookJobId?: string | null;
   runId?: string | null;
   channel?: string | null;
   externalThreadId?: string | null;
-  lastActivityAt?: string | null;
+  lastActivityAt?: string | number | null;
   notes?: string[];
   archived?: boolean;
 };
@@ -73,13 +137,15 @@ export const isUnsupportedTaskGatewayError = (error: unknown): boolean => {
   );
 };
 
+// tasks.list validates its params strictly (additionalProperties: false) and knows nothing
+// about archiving — it pages over task runs and accepts only cursor/limit/status/agentId/
+// sessionKey. Sending `includeArchived` made every call fail with INVALID_REQUEST, which the
+// board surfaced as "Failed to load tasks from OpenClaw". Archived cards are a Studio-side
+// concept and are filtered where they are rendered, so nothing is lost by not asking for them.
 export const listGatewayTasks = async (
-  client: GatewayClient,
-  params: { includeArchived?: boolean } = {}
+  client: GatewayClient
 ): Promise<GatewayTasksListResult> => {
-  return client.call<GatewayTasksListResult>("tasks.list", {
-    includeArchived: params.includeArchived ?? true,
-  });
+  return client.call<GatewayTasksListResult>("tasks.list", {});
 };
 
 export const createGatewayTask = async (

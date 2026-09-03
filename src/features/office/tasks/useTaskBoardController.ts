@@ -45,6 +45,8 @@ import type { StudioSettingsCoordinator } from "@/lib/studio/coordinator";
 import {
   isUnsupportedTaskGatewayError,
   listGatewayTasks,
+  normalizeGatewayTaskStatus,
+  normalizeGatewayTimestamp,
   type GatewayTaskRecord,
 } from "@/lib/tasks/gateway";
 import {
@@ -143,6 +145,17 @@ export const isActionableTaskRequest = (value: string): boolean => {
   return /[?.!]$/.test(normalized) && words.length >= 3;
 };
 
+/**
+ * Every card the board holds must carry one of the five column statuses. Persisted state and
+ * gateway records both flow through here, so this is the one place that has to hold the line —
+ * a card built from a status the board does not know would otherwise reach the column grouping
+ * and blank the entire page.
+ */
+export const normalizeTaskBoardStatus = (raw: unknown): TaskBoardStatus => {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return isTaskBoardStatus(value) ? value : "todo";
+};
+
 const makeCard = (
   input: Partial<TaskBoardCard> & Pick<TaskBoardCard, "id" | "title">,
 ): TaskBoardCard => {
@@ -151,7 +164,7 @@ const makeCard = (
     id: input.id,
     title: input.title.trim() || "Untitled task",
     description: input.description?.trim() ?? "",
-    status: input.status ?? "todo",
+    status: normalizeTaskBoardStatus(input.status),
     source: input.source ?? "claw3d_manual",
     sourceEventId: input.sourceEventId ?? null,
     assignedAgentId: input.assignedAgentId ?? null,
@@ -166,6 +179,63 @@ const makeCard = (
     isArchived: input.isArchived ?? false,
     isInferred: input.isInferred ?? false,
   };
+};
+
+/**
+ * Group cards into the board's five columns. Total by construction: a card whose status the
+ * board does not know is normalized first, so the lookup can never be undefined.
+ */
+/**
+ * Which cards are redundant copies of another card already on the board.
+ *
+ * Only cards that came from an agent event can be duplicates of each other: the board infers a
+ * card from chat, then the same request arrives as an explicit event. Identity is the agent, the
+ * thread, the RUN, and the normalized title — the run matters because two runs of one cron job
+ * share a title while being separate pieces of work. Leaving runId out made a board holding 26
+ * runs of "watchdog status report" try to archive 25 of them.
+ */
+export const selectDuplicateCardIdsToArchive = (
+  cards: readonly TaskBoardCard[],
+): string[] => {
+  const grouped = new Map<string, TaskBoardCard[]>();
+  for (const card of cards) {
+    if (card.isArchived || card.source !== "openclaw_event") continue;
+    const titleKey = normalizeTaskRequestText(card.title).toLowerCase();
+    if (!titleKey) continue;
+    const groupKey = `${card.assignedAgentId ?? "-"}:${card.externalThreadId ?? "-"}:${card.runId ?? "-"}:${titleKey}`;
+    const bucket = grouped.get(groupKey);
+    if (bucket) bucket.push(card);
+    else grouped.set(groupKey, [card]);
+  }
+
+  const ids: string[] = [];
+  for (const bucket of grouped.values()) {
+    if (bucket.length <= 1) continue;
+    const sorted = [...bucket].sort(compareDuplicatePriority);
+    const keeper = sorted[0];
+    for (const duplicate of sorted.slice(1)) {
+      if (duplicate.id === keeper.id) continue;
+      ids.push(duplicate.id);
+    }
+  }
+  return ids;
+};
+
+export const groupCardsByStatus = (
+  cards: readonly TaskBoardCard[],
+): Record<TaskBoardStatus, TaskBoardCard[]> => {
+  const grouped: Record<TaskBoardStatus, TaskBoardCard[]> = {
+    todo: [],
+    in_progress: [],
+    blocked: [],
+    review: [],
+    done: [],
+  };
+  for (const card of cards) {
+    if (card.isArchived) continue;
+    grouped[normalizeTaskBoardStatus(card.status)].push(card);
+  }
+  return grouped;
 };
 
 const resolveAgentIdFromSession = (
@@ -267,19 +337,20 @@ const buildCardFromGatewayTask = (
     id: task.id,
     title: task.title,
     description: task.description ?? existing?.description ?? "",
-    status: task.status,
+    status: normalizeGatewayTaskStatus(task.status),
     source: task.source ?? existing?.source ?? "openclaw_event",
     sourceEventId: task.sourceEventId ?? existing?.sourceEventId ?? null,
     assignedAgentId: task.assignedAgentId ?? existing?.assignedAgentId ?? null,
-    createdAt: task.createdAt,
-    updatedAt: task.updatedAt,
+    createdAt: normalizeGatewayTimestamp(task.createdAt, existing?.createdAt),
+    updatedAt: normalizeGatewayTimestamp(task.updatedAt, existing?.updatedAt),
     playbookJobId: task.playbookJobId ?? existing?.playbookJobId ?? null,
     runId: task.runId ?? existing?.runId ?? null,
     channel: task.channel ?? existing?.channel ?? null,
     externalThreadId:
       task.externalThreadId ?? existing?.externalThreadId ?? null,
-    lastActivityAt:
+    lastActivityAt: normalizeGatewayTimestamp(
       task.lastActivityAt ?? existing?.lastActivityAt ?? task.updatedAt,
+    ),
     notes: task.notes ?? existing?.notes ?? [],
     isArchived: task.archived ?? existing?.isArchived ?? false,
     isInferred: false,
@@ -695,6 +766,8 @@ export const useTaskBoardController = ({
     "unknown" | "supported" | "unsupported"
   >("unknown");
   const sharedRefreshInFlightRef = useRef(false);
+  /** Cards this session has already asked the store to archive as duplicates. */
+  const archiveRequestedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     stateRef.current = state;
@@ -908,7 +981,7 @@ export const useTaskBoardController = ({
     setGatewayTasksLoading(true);
     setGatewayTasksError(null);
     try {
-      const result = await listGatewayTasks(client, { includeArchived: true });
+      const result = await listGatewayTasks(client);
       setGatewayTasksSupported("supported");
       for (const task of result.tasks) {
         applyGatewayTaskRecord(task);
@@ -1143,30 +1216,18 @@ export const useTaskBoardController = ({
 
   useEffect(() => {
     if (!hydratedRef.current) return;
-    const grouped = new Map<string, TaskBoardCard[]>();
-    for (const card of stateRef.current.cards) {
-      if (card.isArchived || card.source !== "openclaw_event") continue;
-      const titleKey = normalizeTaskRequestText(card.title).toLowerCase();
-      if (!titleKey) continue;
-      const groupKey = `${card.assignedAgentId ?? "-"}:${card.externalThreadId ?? "-"}:${titleKey}`;
-      const cards = grouped.get(groupKey);
-      if (cards) {
-        cards.push(card);
-      } else {
-        grouped.set(groupKey, [card]);
-      }
-    }
-    for (const cards of grouped.values()) {
-      if (cards.length <= 1) continue;
-      const sorted = [...cards].sort(compareDuplicatePriority);
-      const keeper = sorted[0];
-      for (const duplicate of sorted.slice(1)) {
-        if (duplicate.id === keeper.id) continue;
-        void updateCard(duplicate.id, {
-          isArchived: true,
-          updatedAt: new Date().toISOString(),
-        });
-      }
+    for (const cardId of selectDuplicateCardIdsToArchive(stateRef.current.cards)) {
+      // Ask once per card, ever. This effect re-runs on every change to state.cards, and
+      // updateCard writes to the shared store and then feeds the result back into state — so
+      // without this guard a write that does not stick (a 429, a 500, the rollback inside
+      // updateCard restoring the un-archived card) re-triggers the effect that issued it, and
+      // the board hammers PUT /api/task-store as fast as the network allows.
+      if (archiveRequestedIdsRef.current.has(cardId)) continue;
+      archiveRequestedIdsRef.current.add(cardId);
+      void updateCard(cardId, {
+        isArchived: true,
+        updatedAt: new Date().toISOString(),
+      });
     }
   }, [state.cards, updateCard]);
 
@@ -1300,20 +1361,7 @@ export const useTaskBoardController = ({
     ? (state.cards.find((card) => card.id === state.selectedCardId) ?? null)
     : null;
 
-  const cardsByStatus = useMemo(() => {
-    const grouped = {
-      todo: [] as TaskBoardCard[],
-      in_progress: [] as TaskBoardCard[],
-      blocked: [] as TaskBoardCard[],
-      review: [] as TaskBoardCard[],
-      done: [] as TaskBoardCard[],
-    };
-    for (const card of state.cards) {
-      if (card.isArchived) continue;
-      grouped[card.status].push(card);
-    }
-    return grouped;
-  }, [state.cards]);
+  const cardsByStatus = useMemo(() => groupCardsByStatus(state.cards), [state.cards]);
 
   const activeRuns = useMemo(() => buildActiveRunOptions(runLog), [runLog]);
 

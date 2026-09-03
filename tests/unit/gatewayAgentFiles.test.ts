@@ -18,7 +18,7 @@ describe("gateway agent files helpers", () => {
 
     await expect(
       readGatewayAgentFile({ client, agentId: "agent-1", name: "AGENTS.md" })
-    ).resolves.toEqual({ exists: false, content: "" });
+    ).resolves.toEqual({ exists: false, content: "", path: null, workspace: null });
   });
 
   it("returns exists=true and content when gateway returns content", async () => {
@@ -31,7 +31,7 @@ describe("gateway agent files helpers", () => {
 
     await expect(
       readGatewayAgentFile({ client, agentId: "agent-1", name: "AGENTS.md" })
-    ).resolves.toEqual({ exists: true, content: "hello" });
+    ).resolves.toEqual({ exists: true, content: "hello", path: null, workspace: null });
   });
 
   it("coerces non-string content to empty string", async () => {
@@ -44,7 +44,28 @@ describe("gateway agent files helpers", () => {
 
     await expect(
       readGatewayAgentFile({ client, agentId: "agent-1", name: "AGENTS.md" })
-    ).resolves.toEqual({ exists: true, content: "" });
+    ).resolves.toEqual({ exists: true, content: "", path: null, workspace: null });
+  });
+
+  it("passes through where the file lives when the gateway says", async () => {
+    const client = createMockClient((method) => {
+      if (method === "agents.files.get") {
+        return {
+          workspace: "/srv/agents/agent-1",
+          file: { missing: false, content: "hello", path: "/srv/agents/agent-1/AGENTS.md" },
+        };
+      }
+      return {};
+    });
+
+    await expect(
+      readGatewayAgentFile({ client, agentId: "agent-1", name: "AGENTS.md" })
+    ).resolves.toEqual({
+      exists: true,
+      content: "hello",
+      path: "/srv/agents/agent-1/AGENTS.md",
+      workspace: "/srv/agents/agent-1",
+    });
   });
 
   it("throws when agentId is empty", async () => {

@@ -7,13 +7,16 @@ import type { StudioSettings } from "@/lib/studio/settings";
 describe("deriveHydrateAgentFleetResult", () => {
   it("derives_seeds_and_sync_sets_from_snapshots", () => {
     const gatewayUrl = "ws://127.0.0.1:18789";
+    // Settings are keyed by the CANONICAL gateway url: loopback hosts collapse to localhost so
+    // that 127.0.0.1 and localhost do not end up with two separate sets of avatars/desks.
+    const settingsKey = "ws://localhost:18789";
 
     const settings: StudioSettings = {
       version: 1,
       gateway: null,
       focused: {},
       avatars: {
-        [gatewayUrl]: {
+        [settingsKey]: {
           "agent-1": createDefaultAgentAvatarProfile("persisted-seed"),
         },
       },

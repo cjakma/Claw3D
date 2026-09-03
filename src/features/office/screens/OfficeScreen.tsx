@@ -3130,7 +3130,10 @@ export function OfficeScreen({
           } | null;
           const promptText = body?.scenario?.promptText?.trim();
           if (!response.ok || !promptText) {
-            promptedTextMessageKeysRef.current.delete(request.key);
+            // Deliberately keep the key: re-arming here made a rejected request (a 429, say)
+            // immediately eligible again, and this effect re-runs on every render — one refusal
+            // then became an unbounded POST /api/office/text loop. A new request key is what
+            // earns another attempt.
             return;
           }
           focusLocalAgent(agentId);
@@ -3141,7 +3144,7 @@ export function OfficeScreen({
           });
         })
         .catch(() => {
-          promptedTextMessageKeysRef.current.delete(request.key);
+          // Same reasoning as above: no self-re-arming retry.
         });
     };
 
@@ -3161,7 +3164,7 @@ export function OfficeScreen({
           } | null;
           const scenario = body?.scenario;
           if (!response.ok || !scenario) {
-            preparedTextMessageKeysRef.current.delete(request.key);
+            // Keep the key — see appendPromptForAgent: re-arming turns one refusal into a loop.
             return;
           }
           setPreparedTextMessagesByAgentId((previous) => ({
@@ -3173,7 +3176,7 @@ export function OfficeScreen({
           }));
         })
         .catch(() => {
-          preparedTextMessageKeysRef.current.delete(request.key);
+          // Same reasoning: no self-re-arming retry.
         });
     };
 

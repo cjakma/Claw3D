@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentState } from "@/features/agents/state/store";
 import type { RunRecord } from "@/features/office/hooks/useRunLog";
+import type { TaskBoardCard } from "@/features/office/tasks/types";
 import {
   deriveFallbackChatCard,
+  groupCardsByStatus,
+  selectDuplicateCardIdsToArchive,
   deriveRecoveredAgentRequestCard,
   deriveLiveSessionTaskCard,
   isActionableTaskRequest,
@@ -202,6 +205,82 @@ describe("task board controller helpers", () => {
     );
 
     expect(card).toBeNull();
+  });
+
+  it("groups cards into columns without trusting the status", () => {
+    const card = (id: string, status: string, isArchived = false) =>
+      ({
+        id,
+        title: id,
+        description: "",
+        status,
+        source: "openclaw_event",
+        sourceEventId: null,
+        assignedAgentId: null,
+        createdAt: "2026-09-03T00:00:00.000Z",
+        updatedAt: "2026-09-03T00:00:00.000Z",
+        playbookJobId: null,
+        runId: null,
+        channel: null,
+        externalThreadId: null,
+        lastActivityAt: null,
+        notes: [],
+        isArchived,
+        isInferred: false,
+      }) as unknown as TaskBoardCard;
+
+    // "failed" is OpenClaw's word for a task run; it is translated at ingestion (see
+    // normalizeGatewayTaskStatus). Should one reach the board anyway — a stale persisted card,
+    // a status a future version invents — grouping must still be total. Before this, the column
+    // lookup came back undefined and the whole office page died on `.push` of undefined.
+    const grouped = groupCardsByStatus([
+      card("a", "todo"),
+      card("b", "review"),
+      card("c", "failed"),
+      card("d", "some-future-status"),
+      card("e", "done", true),
+    ]);
+
+    expect(grouped.todo.map((c) => c.id)).toEqual(["a", "c", "d"]);
+    expect(grouped.review.map((c) => c.id)).toEqual(["b"]);
+    expect(grouped.done).toEqual([]);   // an archived card belongs to no column
+    expect(Object.keys(grouped)).toEqual(["todo", "in_progress", "blocked", "review", "done"]);
+  });
+
+  it("does not treat separate runs of one job as duplicates", () => {
+    const runCard = (id: string, runId: string | null) =>
+      ({
+        id,
+        title: "watchdog status report",
+        description: "",
+        status: "done",
+        source: "openclaw_event",
+        sourceEventId: null,
+        assignedAgentId: "main",
+        createdAt: "2026-09-03T00:00:00.000Z",
+        updatedAt: "2026-09-03T00:00:00.000Z",
+        playbookJobId: null,
+        runId,
+        channel: null,
+        externalThreadId: null,
+        lastActivityAt: null,
+        notes: [],
+        isArchived: false,
+        isInferred: false,
+      }) as unknown as TaskBoardCard;
+
+    // 26 cron runs share a title. Archiving 25 of them per render is what flooded
+    // PUT /api/task-store until the reverse proxy started answering 429.
+    const runs = Array.from({ length: 26 }, (_, i) => runCard(`run-${i}`, `cron:job:${i}`));
+    expect(selectDuplicateCardIdsToArchive(runs)).toEqual([]);
+
+    // Two cards for the SAME run are still duplicates — one of them gets archived.
+    const sameRun = [runCard("a", "cron:job:1"), runCard("b", "cron:job:1")];
+    expect(selectDuplicateCardIdsToArchive(sameRun)).toHaveLength(1);
+
+    // And so are two run-less cards derived from one chat request.
+    const chat = [runCard("c", null), runCard("d", null)];
+    expect(selectDuplicateCardIdsToArchive(chat)).toHaveLength(1);
   });
 
   it("updates linked run cards to done or blocked", () => {

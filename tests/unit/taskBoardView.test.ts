@@ -9,7 +9,7 @@ import type { CronJobSummary } from "@/lib/cron/types";
 
 const createCard = (overrides: Partial<TaskBoardCard> = {}): TaskBoardCard => ({
   id: "task-1",
-  title: "New task",
+  title: "Draft launch plan",
   description: "",
   status: "todo",
   source: "claw3d_manual",
@@ -85,6 +85,7 @@ describe("TaskBoardView", () => {
     const onDeleteCard = vi.fn();
     const onRefreshCronJobs = vi.fn();
     const selectedCard = createCard();
+    const otherCard = createCard({ id: "task-2", title: "Review launch copy" });
 
     render(
       createElement(TaskBoardView, {
@@ -92,7 +93,7 @@ describe("TaskBoardView", () => {
         subtitle: "Track tasks.",
         agents: [createAgent()],
         cardsByStatus: {
-          todo: [selectedCard],
+          todo: [selectedCard, otherCard],
           in_progress: [],
           blocked: [],
           review: [],
@@ -112,9 +113,11 @@ describe("TaskBoardView", () => {
       })
     );
 
-    fireEvent.click(screen.getAllByRole("button", { name: /new task/i })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: /new task/i }));
     fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
-    fireEvent.click(screen.getAllByRole("button", { name: /new task/i })[1]!);
+    // Selection is a toggle: another card selects it, the selected one clears it.
+    fireEvent.click(screen.getByRole("button", { name: /review launch copy/i }));
+    fireEvent.click(screen.getByRole("button", { name: /draft launch plan/i }));
     fireEvent.change(screen.getByLabelText("Title"), {
       target: { value: "Create marketing website" },
     });
@@ -128,7 +131,8 @@ describe("TaskBoardView", () => {
 
     expect(onCreateCard).toHaveBeenCalledTimes(1);
     expect(onRefreshCronJobs).toHaveBeenCalledTimes(1);
-    expect(onSelectCard).toHaveBeenCalledWith("task-1");
+    expect(onSelectCard).toHaveBeenNthCalledWith(1, "task-2");
+    expect(onSelectCard).toHaveBeenNthCalledWith(2, null);
     expect(onUpdateCard).toHaveBeenCalledWith("task-1", { title: "Create marketing website" });
     expect(onMoveCard).toHaveBeenCalledWith("task-1", "in_progress");
     expect(onUpdateCard).toHaveBeenCalledWith("task-1", { assignedAgentId: "agent-1" });
