@@ -1,0 +1,4 @@
+# Git decides text vs binary; every text file is stored and checked out with LF.
+# Without this the repo carried two line-ending lineages and any merge showed
+# every file as changed.
+* text=auto eol=lf
