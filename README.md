@@ -256,6 +256,7 @@ Common environment variables:
 - `CLAW3D_GATEWAY_URL` and `CLAW3D_GATEWAY_TOKEN` provide a runtime alternative to `NEXT_PUBLIC_GATEWAY_URL` that takes effect on server restart without a rebuild.
 - `CLAW3D_GATEWAY_ADAPTER_TYPE` can pair with `CLAW3D_GATEWAY_URL` to mark those runtime defaults as `openclaw`, `hermes`, `demo`, or `custom`.
 - `CLAW3D_GATEWAY_AUTH_MODE=server-device` makes the Studio server authenticate upstream to OpenClaw as one persistent device, which supports multi-browser Claw3D access without pairing every browser separately. Leave unset for the browser-auth flow.
+- `CLAW3D_GATEWAY_CLIENT_BUILD_ID` (server-device mode, optional) sets the `client.buildId` Studio reports upstream. Default `dev`: OpenClaw 2026.11+ rejects a same-host Control UI whose build id differs from the gateway build (`control-ui-build-mismatch`), and Claw3D never ships the gateway's build id.
 - If `CLAW3D_GATEWAY_URL` is not set, Studio can still surface local Hermes or demo adapter defaults from `HERMES_ADAPTER_PORT` / `DEMO_ADAPTER_PORT`.
 - OpenClaw file defaults still come from `~/.openclaw/openclaw.json` when present.
 - `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` override the default OpenClaw paths.
@@ -299,6 +300,8 @@ See [`.env.example`](.env.example) for the full local development template.
 - Local Spotify auth for `SOUNDCLAW` currently stores an access token only. Refresh-token handling is not implemented yet, so local Spotify auth may need to be repeated after the token expires.
 
 ## Troubleshooting
+
+- **OpenClaw 2026.11+ closes the Studio connection with `control-ui-build-mismatch`** (gateway log: `control ui build rejected ... clientBuild=legacy`): happens when Studio reaches the gateway on the same host (for example `ws://localhost:18789`). Update Claw3D so the server-device connect frame sends `client.buildId` (default `dev`), or set `CLAW3D_GATEWAY_CLIENT_BUILD_ID`.
 
 If the UI loads but Connect fails, the problem is usually on the Studio -> Gateway side:
 

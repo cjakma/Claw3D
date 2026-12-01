@@ -249,6 +249,12 @@ function createGatewayDeviceAuth(options = {}) {
             version: clientVersion || "claw3d-server",
             platform: process.platform,
             mode: GATEWAY_CLIENT_MODE,
+            // OpenClaw 2026.11+ rejects a same-host Control UI whose buildId differs from the
+            // gateway build ("control-ui-build-mismatch", meant to force stale browser tabs to
+            // reload). Claw3D is a separate app and never ships the gateway's build id, so it
+            // identifies as "dev", which the gateway exempts from that check. Override with
+            // CLAW3D_GATEWAY_CLIENT_BUILD_ID if a gateway build ever needs to be pinned.
+            buildId: String(process.env.CLAW3D_GATEWAY_CLIENT_BUILD_ID || "").trim() || "dev",
             instanceId: `claw3d-server:${identity.deviceId}`,
           },
           role,
